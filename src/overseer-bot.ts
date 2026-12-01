@@ -164,8 +164,9 @@ export function startOverseerBot(): void {
         );
         if (!res.ok) continue;
         const data: any = await res.json();
-        const txt = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-        if (txt) return String(txt).trim();
+        const parts: any[] = data?.candidates?.[0]?.content?.parts || [];
+        const answer = parts.filter((p) => !p?.thought && p?.text).pop()?.text;
+        if (answer) return String(answer).trim();
       } catch {
         // try next fallback model
       }
