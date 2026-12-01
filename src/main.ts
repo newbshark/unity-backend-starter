@@ -3,6 +3,7 @@ import { AppModule } from './app.module';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { Logger } from '@nestjs/common';
 import { WsAdapter } from '@nestjs/platform-ws';
+import { startOverseerBot } from './overseer-bot';
 
 async function bootstrap() {
   const logger = new Logger('Bootstrap');
@@ -52,5 +53,6 @@ async function bootstrap() {
   logger.log(`📖 Swagger документация: http://localhost:${port}/api`);
   logger.log('🎮 Unity ServerBridge готов принимать подключения!');
   logger.log('====================================================');
+  startOverseerBot();
 }
 bootstrap();
