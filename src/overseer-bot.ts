@@ -15,10 +15,16 @@ const DEFAULT_SCHEDULE = [
 const CHECKIN_PROMPTS: Record<string, string> = {
   "09:30":
     "☀️ *09:30 — Утренний старт!*\n1) Во сколько сегодня уроки? (напиши `16:00-17:30 Урок`)\n2) Какое *одно* живое действие по лидам сделаешь до 11:00?",
+  "12:00":
+    "💧 *12:00 — Здоровье (обязательно!):*\nВстань из кресла на 3 минуты: сделай 15 приседаний, потяни спину вверх и выпей стакан воды.",
   "13:30":
     "💻 *13:30 — Проверка Красного кода!*\nСколько минут чистого кода ты написал руками в `oop-room-2` / `oop-ts-studio` без генерации ИИ?",
+  "16:00":
+    "🚶 *16:00 — Разгрузка глаз и шеи:*\nОтойди от экрана на 5–10 минут, посмотри в окно вдаль, разомни шею и плечи.",
   "18:30":
     "🎓 *18:30 — Итог дневных уроков.*\nКак прошли занятия? Фиксируем результат или есть силы на 1 шаг по заказам?",
+  "20:00":
+    "💪 *20:00 — Вечерний разгон крови:*\nСделай 15 отжиманий (или планку 40 сек) + стакан воды, чтобы снять застой в спине после кресла.",
   "21:30":
     "🌙 *21:30 — Вечерний шлюз!*\nЗакрывай IDE, слайсеры и новые проекты. Напиши итог дня и готовься ко сну до 00:00.",
 };
@@ -27,7 +33,8 @@ const REPLY_MENU = {
   keyboard: [
     [{ text: "📊 Статус" }, { text: "🗓 Расписание" }],
     [{ text: "✅ Код 45м" }, { text: "✅ Клиент/Лид" }],
-    [{ text: "🌙 Шлюз 21:30" }, { text: "➕ Добавить слот" }],
+    [{ text: "💪 Разминка" }, { text: "🌙 Шлюз 21:30" }],
+    [{ text: "➕ Добавить слот" }],
   ],
   resize_keyboard: true,
 };
@@ -39,9 +46,10 @@ const INLINE_CHECKIN = {
       { text: "✅ Лид / клиент", callback_data: "done:lead" },
     ],
     [
+      { text: "💪 Разминка", callback_data: "done:health" },
       { text: "🌙 Шлюз 21:30", callback_data: "done:gate" },
-      { text: "📊 Статус", callback_data: "status" },
     ],
+    [{ text: "📊 Статус", callback_data: "status" }],
   ],
 };
 
@@ -66,7 +74,7 @@ export function startOverseerBot(): void {
 
   let schedule = [...DEFAULT_SCHEDULE];
   let currentDate = "";
-  let checklist = { code: false, lead: false, gate: false };
+  let checklist = { code: false, lead: false, health: false, gate: false };
   let sentCheckins = new Set<string>();
   let messages: Array<{ time: string; role: string; text: string }> = [];
 
@@ -79,7 +87,7 @@ export function startOverseerBot(): void {
     const d = getMsk().toISOString().slice(0, 10);
     if (d !== currentDate) {
       currentDate = d;
-      checklist = { code: false, lead: false, gate: false };
+      checklist = { code: false, lead: false, health: false, gate: false };
       sentCheckins = new Set<string>();
       messages = [];
     }
@@ -134,6 +142,7 @@ export function startOverseerBot(): void {
       `Слот: *${slot.title}* (\`${slot.start}–${slot.end}\`)\n` +
       `• Код 45м руками: ${checklist.code ? "✅" : "⬜"}\n` +
       `• 1+ действие по клиентам: ${checklist.lead ? "✅" : "⬜"}\n` +
+      `• Разминка / вода: ${checklist.health ? "✅" : "⬜"}\n` +
       `• Шлюз 21:30: ${checklist.gate ? "✅" : "⬜"}`
     );
   };
@@ -213,6 +222,11 @@ export function startOverseerBot(): void {
       await sendTg("✅ Засчитано: *Шлюз 21:30*!");
       return;
     }
+    if (text === "💪 Разминка") {
+      checklist.health = true;
+      await sendTg("💪 Засчитано: *Разминка / здоровье*! Спина скажет спасибо.");
+      return;
+    }
     if (text === "➕ Добавить слот") {
       await sendTg("Напиши слот в формате:\n`16:00-17:30 Урок с Сашей`");
       return;
@@ -264,7 +278,7 @@ export function startOverseerBot(): void {
               }).catch(() => {});
               const d = String(cq.data || "");
               if (d.startsWith("done:")) {
-                const k = d.split(":")[1] as "code" | "lead" | "gate";
+                const k = d.split(":")[1] as "code" | "lead" | "health" | "gate";
                 if (k in checklist) checklist[k] = true;
                 await sendTg(
                   `✅ Засчитано!\n\n${formatStatus()}`,
