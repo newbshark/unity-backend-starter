@@ -230,11 +230,15 @@ export function startOverseerBot(): void {
 
   const formatStatus = () => {
     const slot = currentSlot();
-    const todayCount = reminders.filter((r) => !r.done && r.date === getDateStr(0)).length;
+    const today = getDateStr(0);
+    const todayItems = reminders.filter((r) => !r.done && r.date === today);
+    const tasksText = todayItems.length
+      ? "\n" + todayItems.map((r) => `  • *${r.time}* — ${r.title}`).join("\n")
+      : " нет";
     return (
       `📊 *Статус (${getHm()} МСК)*\n` +
       `Слот: *${slot.title}* (\`${slot.start}–${slot.end}\`)\n` +
-      `Дел на сегодня: *${todayCount}*\n` +
+      `📌 Дела на сегодня:${tasksText}\n` +
       `• Код 45м руками: ${checklist.code ? "✅" : "⬜"}\n` +
       `• 1+ действие по клиентам: ${checklist.lead ? "✅" : "⬜"}\n` +
       `• Разминка / вода: ${checklist.health ? "✅" : "⬜"}\n` +
@@ -283,12 +287,10 @@ export function startOverseerBot(): void {
     if (audioBase64) {
       reqParts.push({ inlineData: { mimeType: audioMime, data: audioBase64 } });
     }
-    for (const model of [
-      "gemini-3.8-flash",
-      "gemini-flash-latest",
-      "gemma-4-26b-a4b-it",
-      "gemma-4-31b-it",
-    ]) {
+    const models = audioBase64
+      ? ["gemini-3.8-flash", "gemini-flash-latest"]
+      : ["gemini-3.8-flash", "gemini-flash-latest", "gemma-4-26b-a4b-it", "gemma-4-31b-it"];
+    for (const model of models) {
       try {
         const res = await fetch(
           `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiKey}`,
@@ -303,15 +305,23 @@ export function startOverseerBot(): void {
         const parts: any[] = data?.candidates?.[0]?.content?.parts || [];
         const answer = parts.filter((p) => !p?.thought && p?.text).pop()?.text;
         if (answer) {
-          const lines = String(answer).trim().split("\n");
-          if (lines[0].startsWith("ADD_REMINDER|")) {
-            const [, rDate, rTime, rTitle] = lines[0].split("|");
-            if (rDate && rTime && rTitle) {
-              addReminder(rDate.trim(), rTime.trim(), rTitle.trim());
+          const added: ReminderItem[] = [];
+          const cleanLines: string[] = [];
+          for (const rawLine of String(answer).split("\n")) {
+            const stripped = rawLine.replace(/`/g, "").trim();
+            const rm = stripped.match(/ADD_REMINDER\|(\d{4}-\d{2}-\d{2})\|(\d{1,2}:\d{2})\|(.+)/i);
+            if (rm) {
+              added.push(addReminder(rm[1], rm[2], rm[3]));
+            } else {
+              cleanLines.push(rawLine);
             }
-            lines.shift();
           }
-          return lines.join("\n").trim() || "📌 Добавил в твои дела и напомню заранее!";
+          let out = cleanLines.join("\n").trim();
+          if (added.length) {
+            const confirm = added.map((a) => `📌 *Записано в дела: ${a.date} ${a.time} — ${a.title}*`).join("\n");
+            out = out ? `${confirm}\n\n${out}` : confirm;
+          }
+          return out || "📌 Добавил в твои дела и напомню заранее!";
         }
       } catch {
         // try next fallback model
@@ -346,7 +356,8 @@ export function startOverseerBot(): void {
         (s) =>
           `${s.start === cur.start ? "👉 " : "• "}\`${s.start}–${s.end}\` ${s.title}`,
       );
-      await sendTg(`🗓 *Базовый ритм дня:*\n${lines.join("\n")}`);
+      const f = formatReminders();
+      await sendTg(`🗓 *Базовый ритм дня:*\n${lines.join("\n")}\n\n${f.text}`, f.markup);
       return;
     }
     if (text === "✅ Код 45м") {
