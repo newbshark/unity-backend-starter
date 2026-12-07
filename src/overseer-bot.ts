@@ -257,6 +257,16 @@ export function startOverseerBot(): void {
       sentCheckins.add(hm);
       void sendTg(CHECKIN_PROMPTS[hm], INLINE_CHECKIN);
     }
+    const datedKey = `${currentDate}_${hm}`;
+    const datedReminders: Record<string, string> = {
+      "2026-12-08_10:00": "📌 *Напоминание на сегодня:* в *18:00* пробное занятие — *Марков Роман* (перенесено с 07.12).",
+      "2026-12-08_17:00": "⏰ *Через 1 час (18:00):* пробное занятие — *Марков Роман*!",
+      "2026-12-08_17:45": "🔔 *Через 15 минут (18:00):* пробное занятие — *Марков Роман*! Готовься к созвону.",
+    };
+    if (datedReminders[datedKey] && !sentCheckins.has(datedKey)) {
+      sentCheckins.add(datedKey);
+      void sendTg(datedReminders[datedKey], INLINE_CHECKIN);
+    }
   }, 25_000);
 
   void (async () => {
