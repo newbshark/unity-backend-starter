@@ -283,11 +283,7 @@ export function startOverseerBot(): void {
     return null;
   };
 
-  const askGemini = async (
-    userText: string,
-    audioBase64?: string,
-    audioMime = "audio/ogg",
-  ) => {
+  const askGemini = async (userText: string) => {
     if (!geminiKey) {
       return `📝 Записал. Сейчас слот: *${currentSlot().title}*. Для напоминаний пиши: \`завтра 18:00 Дело\`.`;
     }
@@ -296,21 +292,20 @@ export function startOverseerBot(): void {
       .map((m) => `- [${m.time}] ${m.role}: ${m.text}`)
       .join("\n");
     const prompt = `${SYSTEM_PROMPT}\n\nСегодняшняя дата МСК: ${getDateStr(0)} (Завтра: ${getDateStr(1)})\nВремя МСК: ${getHm()}\nСлот: ${currentSlot().title}\nЧек-лист: ${JSON.stringify(checklist)}\nИстория:\n${recent}\n\nСообщение Вадима: ${userText}`;
-    const reqParts: Array<Record<string, unknown>> = [{ text: prompt }];
-    if (audioBase64) {
-      reqParts.push({ inlineData: { mimeType: audioMime, data: audioBase64 } });
-    }
-    const models = audioBase64
-      ? ["gemini-3.8-flash", "gemini-flash-latest", "gemini-2.5-pro", "gemini-pro-latest"]
-      : ["gemini-3.8-flash", "gemini-flash-latest", "gemini-2.5-pro", "gemma-4-26b-a4b-it", "gemma-4-31b-it"];
-    for (const model of models) {
+    for (const model of [
+      "gemini-3.8-flash",
+      "gemini-flash-latest",
+      "gemini-2.5-pro",
+      "gemma-4-26b-a4b-it",
+      "gemma-4-31b-it",
+    ]) {
       try {
         const res = await fetch(
           `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiKey}`,
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ contents: [{ parts: reqParts }] }),
+            body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }),
           },
         );
         if (!res.ok) continue;
@@ -522,26 +517,8 @@ export function startOverseerBot(): void {
             }
             const msg = upd.message;
             if (!msg || String(msg.chat?.id || "") !== adminId) continue;
-            if (msg.voice?.file_id) {
-              try {
-                const fileMeta: any = await tgCall(`getFile?file_id=${msg.voice.file_id}`);
-                const fPath = fileMeta?.result?.file_path;
-                if (fPath) {
-                  const audioRes = await fetch(`https://api.telegram.org/file/bot${token}/${fPath}`);
-                  const b64 = Buffer.from(await audioRes.arrayBuffer()).toString("base64");
-                  const tStr = getHm();
-                  messages.push({ time: tStr, role: "Вадим", text: "[Голосовое сообщение]" });
-                  const reply = await askGemini(
-                    "Прослушай голосовое сообщение Вадима. Если он просит что-то запланировать/напомнить или перенести — добавь в первой строке ADD_REMINDER|YYYY-MM-DD|HH:MM|Название, а затем ответь ему.",
-                    b64,
-                    "audio/ogg",
-                  );
-                  messages.push({ time: tStr, role: "Надзиратель", text: reply });
-                  await sendTg(reply, INLINE_CHECKIN);
-                }
-              } catch {
-                await sendTg("🎙 Не удалось разобрать голосовое — попробуй ещё раз или напиши текстом.");
-              }
+            if (msg.voice) {
+              await sendTg("🎙 Голосовые отключены — напиши текстом (например: `завтра 18:00 Урок`).");
               continue;
             }
             const txt = String(msg.text || "").trim();
