@@ -1,8 +1,25 @@
 import { Logger } from "@nestjs/common";
+import * as fs from "fs";
+import * as path from "path";
 
 const logger = new Logger("OverseerBot");
 
-const DEFAULT_SCHEDULE = [
+interface ScheduleSlot {
+  start: string;
+  end: string;
+  title: string;
+}
+
+interface ReminderItem {
+  id: string;
+  date: string; // YYYY-MM-DD (MSK)
+  time: string; // HH:MM (MSK)
+  title: string;
+  notified: string[]; // ['morning', '60m', '15m', 'now']
+  done?: boolean;
+}
+
+const DEFAULT_SCHEDULE: ScheduleSlot[] = [
   { start: "00:00", end: "09:30", title: "Сон и восстановление" },
   { start: "09:30", end: "11:00", title: "Утренний старт & Лиды" },
   { start: "11:00", end: "13:00", title: "Красный код: ООП/TS руками" },
@@ -14,7 +31,7 @@ const DEFAULT_SCHEDULE = [
 
 const CHECKIN_PROMPTS: Record<string, string> = {
   "09:30":
-    "☀️ *09:30 — Утренний старт!*\n1) Во сколько сегодня уроки? (напиши `16:00-17:30 Урок`)\n2) Какое *одно* живое действие по лидам сделаешь до 11:00?",
+    "☀️ *09:30 — Утренний старт!*\n1) Какие дела и уроки на сегодня? Напиши в формате `сегодня 18:00 Урок`.\n2) Какое *одно* живое действие по лидам сделаешь до 11:00?",
   "12:00":
     "💧 *12:00 — Здоровье (обязательно!):*\nВстань из кресла на 3 минуты: сделай 15 приседаний, потяни спину вверх и выпей стакан воды.",
   "13:30":
@@ -31,10 +48,10 @@ const CHECKIN_PROMPTS: Record<string, string> = {
 
 const REPLY_MENU = {
   keyboard: [
-    [{ text: "📊 Статус" }, { text: "🗓 Расписание" }],
+    [{ text: "📊 Статус" }, { text: "📌 Мои дела" }],
     [{ text: "✅ Код 45м" }, { text: "✅ Клиент/Лид" }],
     [{ text: "💪 Разминка" }, { text: "🌙 Шлюз 21:30" }],
-    [{ text: "➕ Добавить слот" }],
+    [{ text: "🗓 Расписание" }, { text: "➕ Запланировать" }],
   ],
   resize_keyboard: true,
 };
@@ -49,7 +66,10 @@ const INLINE_CHECKIN = {
       { text: "💪 Разминка", callback_data: "done:health" },
       { text: "🌙 Шлюз 21:30", callback_data: "done:gate" },
     ],
-    [{ text: "📊 Статус", callback_data: "status" }],
+    [
+      { text: "📌 Мои дела", callback_data: "reminders" },
+      { text: "📊 Статус", callback_data: "status" },
+    ],
   ],
 };
 
@@ -61,7 +81,9 @@ const SYSTEM_PROMPT = `Ты — строгий, но поддерживающи�
 4. Ночной дофаминовый сдвиг (сидит до 01:00, потом просыпается к 11:00).
 5. Делегирование мелкой рутины.
 6. Перфекционизм упаковки до валидации рынком.
-Отвечай коротко (3–6 предложений), по делу. Если Вадим оправдывается — покажи, какой дефект сработал, и дай ОДИН конкретный шаг на ближайшие 30–45 минут.`;
+Если Вадим в сообщении просит напомнить о деле/уроке/встрече или переносит занятие на конкретную дату и время — в САМОЙ ПЕРВОЙ строке ответа выведи ровно:
+ADD_REMINDER|YYYY-MM-DD|HH:MM|Короткое название дела
+А со следующей строки — короткий ответ Вадиму (3–5 предложений). Если он просто болтает или оправдывается — разбери без ADD_REMINDER.`;
 
 export function startOverseerBot(): void {
   const token = (process.env.OVERSEER_BOT_TOKEN || "").trim();
@@ -72,19 +94,53 @@ export function startOverseerBot(): void {
     return;
   }
 
-  let schedule = [...DEFAULT_SCHEDULE];
+  const dataFile = path.join(process.cwd(), "overseer_reminders.json");
+  let schedule: ScheduleSlot[] = [...DEFAULT_SCHEDULE];
   let currentDate = "";
   let checklist = { code: false, lead: false, health: false, gate: false };
   let sentCheckins = new Set<string>();
   let messages: Array<{ time: string; role: string; text: string }> = [];
+  let reminders: ReminderItem[] = [
+    {
+      id: "markov_2026_12_08",
+      date: "2026-12-08",
+      time: "18:00",
+      title: "Пробное занятие: Марков Роман",
+      notified: [],
+      done: false,
+    },
+  ];
 
-  const getMsk = () => {
-    const now = new Date();
-    return new Date(now.getTime() + 3 * 3600 * 1000);
+  const loadRemindersFromDisk = () => {
+    try {
+      if (fs.existsSync(dataFile)) {
+        const raw = JSON.parse(fs.readFileSync(dataFile, "utf8"));
+        if (Array.isArray(raw)) reminders = raw;
+      }
+    } catch {
+      // ignore read errors
+    }
   };
 
+  const saveRemindersToDisk = () => {
+    try {
+      fs.writeFileSync(dataFile, JSON.stringify(reminders, null, 2), "utf8");
+    } catch {
+      // ignore write errors
+    }
+  };
+  loadRemindersFromDisk();
+
+  const getMsk = (offsetDays = 0) => {
+    const now = new Date();
+    return new Date(now.getTime() + 3 * 3600 * 1000 + offsetDays * 86400 * 1000);
+  };
+
+  const getDateStr = (offsetDays = 0) => getMsk(offsetDays).toISOString().slice(0, 10);
+  const getHm = () => getMsk().toISOString().slice(11, 16);
+
   const resetIfNewDay = () => {
-    const d = getMsk().toISOString().slice(0, 10);
+    const d = getDateStr(0);
     if (d !== currentDate) {
       currentDate = d;
       checklist = { code: false, lead: false, health: false, gate: false };
@@ -92,8 +148,6 @@ export function startOverseerBot(): void {
       messages = [];
     }
   };
-
-  const getHm = () => getMsk().toISOString().slice(11, 16);
 
   const currentSlot = () => {
     const msk = getMsk();
@@ -135,11 +189,52 @@ export function startOverseerBot(): void {
     }
   };
 
+  const addReminder = (date: string, time: string, title: string): ReminderItem => {
+    const cleanTime = time.length === 4 ? `0${time}` : time;
+    const item: ReminderItem = {
+      id: `r_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+      date,
+      time: cleanTime,
+      title: title.trim(),
+      notified: [],
+      done: false,
+    };
+    reminders.push(item);
+    reminders.sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
+    saveRemindersToDisk();
+    return item;
+  };
+
+  const formatReminders = () => {
+    const today = getDateStr(0);
+    const active = reminders.filter((r) => !r.done && r.date >= today);
+    if (!active.length) {
+      return {
+        text: "📌 *Запланированных дел пока нет.*\nНапиши, например: `завтра 18:00 Урок с Романом` или `10.12 15:30 Созвон`.",
+        markup: INLINE_CHECKIN as Record<string, unknown>,
+      };
+    }
+    const lines = active.map((r, i) => {
+      const tag = r.date === today ? "Сегодня" : r.date === getDateStr(1) ? "Завтра" : r.date;
+      return `${i + 1}. *${tag} ${r.time}* — ${r.title}`;
+    });
+    const buttons = active.slice(0, 6).map((r, i) => [
+      { text: `✅ Готово #${i + 1}`, callback_data: `rdone:${r.id}` },
+      { text: `🗑 Удалить #${i + 1}`, callback_data: `rdel:${r.id}` },
+    ]);
+    return {
+      text: `📌 *Твои дела и уроки:*\n${lines.join("\n")}`,
+      markup: { inline_keyboard: buttons } as Record<string, unknown>,
+    };
+  };
+
   const formatStatus = () => {
     const slot = currentSlot();
+    const todayCount = reminders.filter((r) => !r.done && r.date === getDateStr(0)).length;
     return (
       `📊 *Статус (${getHm()} МСК)*\n` +
       `Слот: *${slot.title}* (\`${slot.start}–${slot.end}\`)\n` +
+      `Дел на сегодня: *${todayCount}*\n` +
       `• Код 45м руками: ${checklist.code ? "✅" : "⬜"}\n` +
       `• 1+ действие по клиентам: ${checklist.lead ? "✅" : "⬜"}\n` +
       `• Разминка / вода: ${checklist.health ? "✅" : "⬜"}\n` +
@@ -147,15 +242,39 @@ export function startOverseerBot(): void {
     );
   };
 
+  const tryQuickReminderParse = (text: string): ReminderItem | null => {
+    // 1) "сегодня 18:00 Текст" / "завтра 18:00 Текст"
+    const mRel = text.match(/^(сегодня|завтра|послезавтра)\s+(?:в\s+)?(\d{1,2}:\d{2})\s+(.+)$/i);
+    if (mRel) {
+      const kw = mRel[1].toLowerCase();
+      const offset = kw === "завтра" ? 1 : kw === "послезавтра" ? 2 : 0;
+      return addReminder(getDateStr(offset), mRel[2], mRel[3]);
+    }
+    // 2) "08.12 18:00 Текст" or "08.12.2026 18:00 Текст"
+    const mDate = text.match(/^(\d{1,2})\.(\d{1,2})(?:\.(\d{4}))?\s+(?:в\s+)?(\d{1,2}:\d{2})\s+(.+)$/);
+    if (mDate) {
+      const dd = mDate[1].padStart(2, "0");
+      const mm = mDate[2].padStart(2, "0");
+      const yyyy = mDate[3] || getDateStr(0).slice(0, 4);
+      return addReminder(`${yyyy}-${mm}-${dd}`, mDate[4], mDate[5]);
+    }
+    // 3) "18:00 Текст" (на сегодня)
+    const mToday = text.match(/^(\d{1,2}:\d{2})\s+(.+)$/);
+    if (mToday) {
+      return addReminder(getDateStr(0), mToday[1], mToday[2]);
+    }
+    return null;
+  };
+
   const askGemini = async (userText: string) => {
     if (!geminiKey) {
-      return `📝 Записал. Сейчас слот: *${currentSlot().title}*. Держи фокус на 1 конкретном шаге!`;
+      return `📝 Записал. Сейчас слот: *${currentSlot().title}*. Для напоминаний пиши: \`завтра 18:00 Дело\`.`;
     }
     const recent = messages
       .slice(-8)
       .map((m) => `- [${m.time}] ${m.role}: ${m.text}`)
       .join("\n");
-    const prompt = `${SYSTEM_PROMPT}\n\nВремя МСК: ${getHm()}\nСлот: ${currentSlot().title}\nЧек-лист: ${JSON.stringify(checklist)}\nИстория:\n${recent}\n\nСообщение Вадима: ${userText}`;
+    const prompt = `${SYSTEM_PROMPT}\n\nСегодняшняя дата МСК: ${getDateStr(0)} (Завтра: ${getDateStr(1)})\nВремя МСК: ${getHm()}\nСлот: ${currentSlot().title}\nЧек-лист: ${JSON.stringify(checklist)}\nИстория:\n${recent}\n\nСообщение Вадима: ${userText}`;
     for (const model of [
       "gemini-3.8-flash",
       "gemini-flash-latest",
@@ -175,7 +294,17 @@ export function startOverseerBot(): void {
         const data: any = await res.json();
         const parts: any[] = data?.candidates?.[0]?.content?.parts || [];
         const answer = parts.filter((p) => !p?.thought && p?.text).pop()?.text;
-        if (answer) return String(answer).trim();
+        if (answer) {
+          const lines = String(answer).trim().split("\n");
+          if (lines[0].startsWith("ADD_REMINDER|")) {
+            const [, rDate, rTime, rTitle] = lines[0].split("|");
+            if (rDate && rTime && rTitle) {
+              addReminder(rDate.trim(), rTime.trim(), rTitle.trim());
+            }
+            lines.shift();
+          }
+          return lines.join("\n").trim() || "📌 Добавил в твои дела и напомню заранее!";
+        }
       } catch {
         // try next fallback model
       }
@@ -190,12 +319,17 @@ export function startOverseerBot(): void {
 
     if (low === "/start") {
       await sendTg(
-        "👁 *Надзиратель 24/7 (Railway) активен!* Пользуйся кнопками внизу или пиши сюда любые мысли и оправдания.",
+        "👁 *Надзиратель 24/7 (Railway) активен!*\nИспользуй кнопки внизу или просто пиши дела в формате:\n`завтра 18:00 Урок Роман`\n`сегодня 20:00 Позвонить`\n`09.12 14:00 Спринт`",
       );
       return;
     }
     if (text === "📊 Статус" || low === "/status") {
       await sendTg(formatStatus(), INLINE_CHECKIN);
+      return;
+    }
+    if (text === "📌 Мои дела" || low === "/tasks") {
+      const f = formatReminders();
+      await sendTg(f.text, f.markup);
       return;
     }
     if (text === "🗓 Расписание" || low === "/schedule") {
@@ -204,7 +338,7 @@ export function startOverseerBot(): void {
         (s) =>
           `${s.start === cur.start ? "👉 " : "• "}\`${s.start}–${s.end}\` ${s.title}`,
       );
-      await sendTg(`🗓 *Расписание дня:*\n${lines.join("\n")}`);
+      await sendTg(`🗓 *Базовый ритм дня:*\n${lines.join("\n")}`);
       return;
     }
     if (text === "✅ Код 45м") {
@@ -227,8 +361,18 @@ export function startOverseerBot(): void {
       await sendTg("💪 Засчитано: *Разминка / здоровье*! Спина скажет спасибо.");
       return;
     }
-    if (text === "➕ Добавить слот") {
-      await sendTg("Напиши слот в формате:\n`16:00-17:30 Урок с Сашей`");
+    if (text === "➕ Запланировать") {
+      await sendTg(
+        "Напиши задачу с датой и временем, и я напомню за 1 час, за 15 мин и в момент старта:\n• `сегодня 20:30 Позвонить`\n• `завтра 18:00 Пробное занятие`\n• `10.12 15:00 Врач`\n*(Можно и просто словами: «напомни завтра в 14:00 ...»)*",
+      );
+      return;
+    }
+
+    const quick = tryQuickReminderParse(text);
+    if (quick) {
+      await sendTg(
+        `📌 Запланировано: *${quick.date} в ${quick.time}* — ${quick.title}\nНапомню утром, за 1 час, за 15 минут и ровно в ${quick.time}.`,
+      );
       return;
     }
 
@@ -239,7 +383,7 @@ export function startOverseerBot(): void {
       const title = m[3].trim();
       schedule.push({ start, end, title });
       schedule.sort((a, b) => a.start.localeCompare(b.start));
-      await sendTg(`🗓 Добавлено: \`${start}–${end}\` ${title}`);
+      await sendTg(`🗓 Добавлено в базовый ритм: \`${start}–${end}\` ${title}`);
       return;
     }
 
@@ -252,21 +396,48 @@ export function startOverseerBot(): void {
 
   setInterval(() => {
     resetIfNewDay();
+    const today = getDateStr(0);
     const hm = getHm();
+    const [curH, curM] = hm.split(":").map(Number);
+    const curTotal = curH * 60 + curM;
+
     if (CHECKIN_PROMPTS[hm] && !sentCheckins.has(hm)) {
       sentCheckins.add(hm);
       void sendTg(CHECKIN_PROMPTS[hm], INLINE_CHECKIN);
     }
-    const datedKey = `${currentDate}_${hm}`;
-    const datedReminders: Record<string, string> = {
-      "2026-12-08_10:00": "📌 *Напоминание на сегодня:* в *18:00* пробное занятие — *Марков Роман* (перенесено с 07.12).",
-      "2026-12-08_17:00": "⏰ *Через 1 час (18:00):* пробное занятие — *Марков Роман*!",
-      "2026-12-08_17:45": "🔔 *Через 15 минут (18:00):* пробное занятие — *Марков Роман*! Готовься к созвону.",
-    };
-    if (datedReminders[datedKey] && !sentCheckins.has(datedKey)) {
-      sentCheckins.add(datedKey);
-      void sendTg(datedReminders[datedKey], INLINE_CHECKIN);
+
+    // Утренняя сводка дел на сегодня в 09:45
+    if (hm === "09:45" && !sentCheckins.has("morning_tasks")) {
+      sentCheckins.add("morning_tasks");
+      const todayItems = reminders.filter((r) => !r.done && r.date === today);
+      if (todayItems.length) {
+        const list = todayItems.map((r) => `• *${r.time}* — ${r.title}`).join("\n");
+        void sendTg(`📋 *План твоих дел на сегодня (${today}):*\n${list}`);
+      }
     }
+
+    // Точные напоминания за 60 мин, 15 мин и в момент старта
+    let changed = false;
+    for (const r of reminders) {
+      if (r.done || r.date !== today) continue;
+      const [rh, rm] = r.time.split(":").map(Number);
+      const rTotal = rh * 60 + rm;
+      const diff = rTotal - curTotal;
+      if (diff <= 60 && diff > 55 && !r.notified.includes("60m")) {
+        r.notified.push("60m");
+        changed = true;
+        void sendTg(`⏰ *Через 1 час (${r.time}):* ${r.title}`);
+      } else if (diff <= 15 && diff > 10 && !r.notified.includes("15m")) {
+        r.notified.push("15m");
+        changed = true;
+        void sendTg(`🔔 *Через 15 минут (${r.time}):* ${r.title}`);
+      } else if (diff <= 0 && diff >= -2 && !r.notified.includes("now")) {
+        r.notified.push("now");
+        changed = true;
+        void sendTg(`🚀 *Сейчас (${r.time}):* ${r.title}`);
+      }
+    }
+    if (changed) saveRemindersToDisk();
   }, 25_000);
 
   void (async () => {
@@ -296,6 +467,24 @@ export function startOverseerBot(): void {
                 );
               } else if (d === "status") {
                 await sendTg(formatStatus(), INLINE_CHECKIN);
+              } else if (d === "reminders") {
+                const f = formatReminders();
+                await sendTg(f.text, f.markup);
+              } else if (d.startsWith("rdone:")) {
+                const rid = d.split(":")[1];
+                const item = reminders.find((x) => x.id === rid);
+                if (item) {
+                  item.done = true;
+                  saveRemindersToDisk();
+                }
+                const f = formatReminders();
+                await sendTg(`✅ Выполнено!\n\n${f.text}`, f.markup);
+              } else if (d.startsWith("rdel:")) {
+                const rid = d.split(":")[1];
+                reminders = reminders.filter((x) => x.id !== rid);
+                saveRemindersToDisk();
+                const f = formatReminders();
+                await sendTg(`🗑 Удалено.\n\n${f.text}`, f.markup);
               }
               continue;
             }
