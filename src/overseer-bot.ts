@@ -247,25 +247,38 @@ export function startOverseerBot(): void {
   };
 
   const tryQuickReminderParse = (text: string): ReminderItem | null => {
-    // 1) "сегодня 18:00 Текст" / "завтра 18:00 Текст"
-    const mRel = text.match(/^(сегодня|завтра|послезавтра)\s+(?:в\s+)?(\d{1,2}:\d{2})\s+(.+)$/i);
-    if (mRel) {
-      const kw = mRel[1].toLowerCase();
-      const offset = kw === "завтра" ? 1 : kw === "послезавтра" ? 2 : 0;
-      return addReminder(getDateStr(offset), mRel[2], mRel[3]);
-    }
-    // 2) "08.12 18:00 Текст" or "08.12.2026 18:00 Текст"
-    const mDate = text.match(/^(\d{1,2})\.(\d{1,2})(?:\.(\d{4}))?\s+(?:в\s+)?(\d{1,2}:\d{2})\s+(.+)$/);
+    // 1) "08.12 18:00 Текст" / "08.12.2026 в 18:00 Текст"
+    const mDate = text.match(/(\d{1,2})\.(\d{1,2})(?:\.(\d{4}))?\s+(?:в\s+)?(\d{1,2})(?::(\d{2}))?\s*(утра|дня|вечера|ночи)?/i);
     if (mDate) {
       const dd = mDate[1].padStart(2, "0");
       const mm = mDate[2].padStart(2, "0");
       const yyyy = mDate[3] || getDateStr(0).slice(0, 4);
-      return addReminder(`${yyyy}-${mm}-${dd}`, mDate[4], mDate[5]);
+      let hh = Number(mDate[4]);
+      const min = mDate[5] || "00";
+      const tod = (mDate[6] || "").toLowerCase();
+      if ((tod === "вечера" || tod === "дня") && hh < 12) hh += 12;
+      const title = text.replace(mDate[0], "").replace(/^(напомни|запиши|поставь)\s+/i, "").trim() || "Дело";
+      return addReminder(`${yyyy}-${mm}-${dd}`, `${String(hh).padStart(2, "0")}:${min}`, title);
     }
-    // 3) "18:00 Текст" (на сегодня)
-    const mToday = text.match(/^(\d{1,2}:\d{2})\s+(.+)$/);
-    if (mToday) {
-      return addReminder(getDateStr(0), mToday[1], mToday[2]);
+
+    // 2) Естественный формат: "(сегодня|завтра|послезавтра)? ... в 9:00 вечера / в 21:00 / 18:00"
+    const mTime = text.match(/\b(?:в\s+)?(\d{1,2})(?::(\d{2}))\s*(утра|дня|вечера|ночи)?\b|\bв\s+(\d{1,2})\s*(утра|дня|вечера|ночи)?\b/i);
+    if (mTime) {
+      let hh = Number(mTime[1] ?? mTime[4]);
+      const min = mTime[2] || "00";
+      const tod = (mTime[3] || mTime[5] || "").toLowerCase();
+      if ((tod === "вечера" || tod === "дня") && hh < 12) hh += 12;
+      if (hh >= 0 && hh <= 23) {
+        let offset = 0;
+        if (/послезавтра/i.test(text)) offset = 2;
+        else if (/завтра/i.test(text)) offset = 1;
+        const cleanTitle = text
+          .replace(mTime[0], "")
+          .replace(/\b(сегодня|завтра|послезавтра|напомни|запиши|поставь|мне)\b/gi, "")
+          .replace(/\s+/g, " ")
+          .trim() || "Напоминание";
+        return addReminder(getDateStr(offset), `${String(hh).padStart(2, "0")}:${min}`, cleanTitle);
+      }
     }
     return null;
   };
@@ -288,8 +301,8 @@ export function startOverseerBot(): void {
       reqParts.push({ inlineData: { mimeType: audioMime, data: audioBase64 } });
     }
     const models = audioBase64
-      ? ["gemini-3.8-flash", "gemini-flash-latest"]
-      : ["gemini-3.8-flash", "gemini-flash-latest", "gemma-4-26b-a4b-it", "gemma-4-31b-it"];
+      ? ["gemini-3.8-flash", "gemini-flash-latest", "gemini-2.5-pro", "gemini-pro-latest"]
+      : ["gemini-3.8-flash", "gemini-flash-latest", "gemini-2.5-pro", "gemma-4-26b-a4b-it", "gemma-4-31b-it"];
     for (const model of models) {
       try {
         const res = await fetch(
