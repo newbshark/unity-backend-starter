@@ -160,11 +160,12 @@ export function startOverseerBot(): void {
     return { start: "00:00", end: "23:59", title: "Вне расписания" };
   };
 
-  const tgCall = async (method: string, payload?: Record<string, unknown>) => {
+  const tgCall = async (method: string, payload?: Record<string, unknown>, timeoutMs = 25_000) => {
     const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
       method: payload ? "POST" : "GET",
       headers: payload ? { "Content-Type": "application/json" } : undefined,
       body: payload ? JSON.stringify(payload) : undefined,
+      signal: AbortSignal.timeout(timeoutMs),
     });
     return res.json();
   };
@@ -295,9 +296,6 @@ export function startOverseerBot(): void {
     for (const model of [
       "gemini-3.8-flash",
       "gemini-flash-latest",
-      "gemini-2.5-pro",
-      "gemma-4-26b-a4b-it",
-      "gemma-4-31b-it",
     ]) {
       try {
         const res = await fetch(
@@ -306,6 +304,7 @@ export function startOverseerBot(): void {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }),
+            signal: AbortSignal.timeout(12_000),
           },
         );
         if (!res.ok) continue;
